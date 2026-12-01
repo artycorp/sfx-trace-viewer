@@ -205,9 +205,11 @@
   .row .d.net { color: var(--lens); }   /* длительность без исключённых поддеревьев */
   /* у родителя: сколько детей исключено и где они были на таймлайне */
   #btnExcl { color: var(--lens); border-color: var(--lens); }
-  .row .xb { color: var(--lens); font-size: 11px; margin-right: 6px; }
+  .row .xb, .row .fb { color: var(--lens); font-size: 11px; margin-right: 6px; }
+  .row .fb { color: var(--dim); }
   .row .xghost { position: absolute; top: 3px; bottom: 3px; pointer-events: none; border: 1px dashed var(--lens);
     border-radius: 2px; background: repeating-linear-gradient(135deg, var(--lens-soft) 0 3px, transparent 3px 6px); }
+  .row .fghost { position: absolute; top: 3px; bottom: 3px; pointer-events: none; border: 1px dashed var(--dim); border-radius: 2px; }
   .row .barcell { position: relative; height: 100%; background: var(--grid, none); }
   .row .bar {
     position: absolute; top: 6px; bottom: 6px; border-radius: 2px; min-width: 2px;
@@ -1141,18 +1143,23 @@ function renderRows(){
     const isCollapsed = S.collapsed.has(s.id);
     const hasKids = kids.length > 0;
     const g = s.gap?.lvl ? ` gap-${s.gap.lvl}` : '';
+    // убранные дети: исключённые (✂, янтарные) и скрытые фильтрами (⊘, серые) — значок и рамки на таймлайне
     const xk = S.exclKids.get(s.id) || [];
-    const xGhost = xk.map(x => {
+    const fk = (S.children.get(s.id)||[]).filter(c => !S.exclIds.has(c.id) && !passesFilters(c));
+    const ghosts = (list, cls) => list.map(x => {
       const l = Math.max(0, (x.start - S.winStart)/w)*100, r = Math.min(100, (x.end - S.winStart)/w)*100;
-      return r > l ? `<div class="xghost" style="left:${l.toFixed(3)}%;width:${Math.max(0.15, r - l).toFixed(3)}%"></div>` : '';
+      return r > l ? `<div class="${cls}" style="left:${l.toFixed(3)}%;width:${Math.max(0.15, r - l).toFixed(3)}%"></div>` : '';
     }).join('');
+    const xGhost = ghosts(xk, 'xghost') + ghosts(fk, 'fghost');
+    const badge = (list, cls, sym, what) => list.length
+      ? `<span class="${cls}" title="${what}: ${esc([...new Set(list.map(x => x.svc + ' · ' + x.op))].join(', '))}">${sym} ${list.length}</span>` : '';
     const gapTitle = s.gap?.lvl === 'none' ? ' title="FE-запрос без бэкенда в трейсе: traceparent не дошёл (CORS, прокси, сторонний домен)"'
                    : s.gap?.lvl ? ` title="без бэкенда ${fmtDur(s.gap.gap)} из ${fmtDur(s.dur)}"` : '';
     return `<div class="row${d===0?' depth1':''}${s.err?' iserr':''}${s.fe?' isfe':''}${s.id===S.selId?' sel':''}${crit ? (crit.has(s.id) ? ' crit' : ' nocrit') : ''}" data-id="${esc(s.id)}">
       <span class="tw${hasKids?'':' leaf'}" data-tw="${esc(s.id)}" title="${hasKids ? (isCollapsed?'Развернуть':'Свернуть') + ' (' + kids.length + ')' : ''}">${hasKids ? (isCollapsed?'▸':'▾') : ''}</span>
       <div class="svc" style="--d:${d}">
         <i class="dot" style="background:${c}"></i>${s.fe ? FE_ICON : ''}<span>${esc(s.svc)}</span></div>
-      <div class="op" title="${esc(s.op)}">${xk.length ? `<span class="xb" title="Исключено: ${esc([...new Set(xk.map(x => x.svc + ' · ' + x.op))].join(', '))}">✂ ${xk.length}</span>` : ''}${esc(s.op)}</div>
+      <div class="op" title="${esc(s.op)}">${badge(xk, 'xb', '✂', 'Исключено')}${badge(fk, 'fb', '⊘', 'Скрыто фильтрами')}${esc(s.op)}</div>
       <div class="t mono">${fmtClock(s.start)}</div>
       <div class="d mono${S.exclCut.has(s.id) ? ' net' : ''}" title="${durNote(s) ? durNote(s) + '; ' : ''}собственное время ${fmtDur(s.self)}">${fmtDur(durNet(s))}</div>
       <div class="barcell"><div class="bar${zero?' zero':''}${clipped?' clipped':''}${s.err?' errbar':''}${g}"${gapTitle}

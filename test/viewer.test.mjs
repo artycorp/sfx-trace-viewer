@@ -438,3 +438,14 @@ test('exclude: a parent marks where its children were cut out', async () => {
   assert.equal(await page.$$eval('.row:not([data-id="r"]) .xb', b => b.length), 0);
   await page.close();
 });
+
+test('filters: a parent marks children hidden by filters, apart from excluded ones', async () => {
+  const page = await openExcl();
+  await page.click('.chip[data-svc="db"]');  // hides b1 under b
+  assert.equal(await page.textContent('.row[data-id="b"] .fb'), '⊘ 1');
+  assert.match(await page.getAttribute('.row[data-id="b"] .fb', 'title'), /Скрыто фильтрами: db · SELECT/);
+  assert.equal(await page.$$eval('.row[data-id="b"] .fghost', g => g.length), 1);
+  await excludeVia(page, 'a');               // excluded children get ✂, not ⊘
+  assert.equal(await page.$$eval('.row[data-id="r"] .fb', b => b.length), 0);
+  await page.close();
+});
