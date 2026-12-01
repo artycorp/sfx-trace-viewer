@@ -203,6 +203,11 @@
   .row .t { color: var(--faint); }
   .row .d { color: var(--text); }
   .row .d.net { color: var(--lens); }   /* длительность без исключённых поддеревьев */
+  /* у родителя: сколько детей исключено и где они были на таймлайне */
+  #btnExcl { color: var(--lens); border-color: var(--lens); }
+  .row .xb { color: var(--lens); font-size: 11px; margin-right: 6px; }
+  .row .xghost { position: absolute; top: 3px; bottom: 3px; pointer-events: none; border: 1px dashed var(--lens);
+    border-radius: 2px; background: repeating-linear-gradient(135deg, var(--lens-soft) 0 3px, transparent 3px 6px); }
   .row .barcell { position: relative; height: 100%; background: var(--grid, none); }
   .row .bar {
     position: absolute; top: 6px; bottom: 6px; border-radius: 2px; min-width: 2px;
@@ -552,7 +557,7 @@ const S = {
   excl: loadExcl(),              // исключённые операции: ключи «сервис\0операция», живут в localStorage между трейсами
   exclIds: new Set(),            // id исключённых спанов (все совпадения по ключу + поддеревья)
   exclInfo: [],                  // по ключу: {key, svc, op, n, len, par}
-  exclSub: 0, exclPar: 0,        // вычтено из длины трейса / не вычтено (параллельные), мс
+  exclSub: 0, exclPar: 0, exclKids: new Map(),        // вычтено из длины трейса / не вычтено (параллельные), мс
   exclCut: new Map(),            // id предка -> сколько мс его длительности приходится на вычтенные поддеревья
 };
 const $ = id => document.getElementById(id);
@@ -716,6 +721,12 @@ function computeExcl(){
   S.exclIds = new Set();
   for (const trees of inst.values()) for (const t of trees) for (const x of t) S.exclIds.add(x.id);
   const kept = S.spans.filter(s => !S.exclIds.has(s.id));
+  // оставленный родитель -> его исключённые дети: для значка ✂ и меток на таймлайне
+  S.exclKids = new Map();
+  for (const s of S.spans) if (S.exclIds.has(s.id) && s.parent && !S.exclIds.has(s.parent)) {
+    if (!S.exclKids.has(s.parent)) S.exclKids.set(s.parent, []);
+    S.exclKids.get(s.parent).push(s);
+  }
   const all = [], sub = [], cutIv = new Map();
   S.exclInfo = [...inst].map(([key, trees]) => {
     const iv = [], free = [];
@@ -1130,17 +1141,22 @@ function renderRows(){
     const isCollapsed = S.collapsed.has(s.id);
     const hasKids = kids.length > 0;
     const g = s.gap?.lvl ? ` gap-${s.gap.lvl}` : '';
+    const xk = S.exclKids.get(s.id) || [];
+    const xGhost = xk.map(x => {
+      const l = Math.max(0, (x.start - S.winStart)/w)*100, r = Math.min(100, (x.end - S.winStart)/w)*100;
+      return r > l ? `<div class="xghost" style="left:${l.toFixed(3)}%;width:${Math.max(0.15, r - l).toFixed(3)}%"></div>` : '';
+    }).join('');
     const gapTitle = s.gap?.lvl === 'none' ? ' title="FE-запрос без бэкенда в трейсе: traceparent не дошёл (CORS, прокси, сторонний домен)"'
                    : s.gap?.lvl ? ` title="без бэкенда ${fmtDur(s.gap.gap)} из ${fmtDur(s.dur)}"` : '';
     return `<div class="row${d===0?' depth1':''}${s.err?' iserr':''}${s.fe?' isfe':''}${s.id===S.selId?' sel':''}${crit ? (crit.has(s.id) ? ' crit' : ' nocrit') : ''}" data-id="${esc(s.id)}">
       <span class="tw${hasKids?'':' leaf'}" data-tw="${esc(s.id)}" title="${hasKids ? (isCollapsed?'Развернуть':'Свернуть') + ' (' + kids.length + ')' : ''}">${hasKids ? (isCollapsed?'▸':'▾') : ''}</span>
       <div class="svc" style="--d:${d}">
         <i class="dot" style="background:${c}"></i>${s.fe ? FE_ICON : ''}<span>${esc(s.svc)}</span></div>
-      <div class="op" title="${esc(s.op)}">${esc(s.op)}</div>
+      <div class="op" title="${esc(s.op)}">${xk.length ? `<span class="xb" title="Исключено: ${esc([...new Set(xk.map(x => x.svc + ' · ' + x.op))].join(', '))}">✂ ${xk.length}</span>` : ''}${esc(s.op)}</div>
       <div class="t mono">${fmtClock(s.start)}</div>
       <div class="d mono${S.exclCut.has(s.id) ? ' net' : ''}" title="${durNote(s) ? durNote(s) + '; ' : ''}собственное время ${fmtDur(s.self)}">${fmtDur(durNet(s))}</div>
       <div class="barcell"><div class="bar${zero?' zero':''}${clipped?' clipped':''}${s.err?' errbar':''}${g}"${gapTitle}
-        style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%;--svc-color:${c}${s.gap?.bg ? ';--cover:' + s.gap.bg : ''}"></div></div>
+        style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%;--svc-color:${c}${s.gap?.bg ? ';--cover:' + s.gap.bg : ''}"></div>${xGhost}</div>
     </div>`;
   });
   rowsEl.innerHTML = parts.join('') || `<div class="empty-rows">

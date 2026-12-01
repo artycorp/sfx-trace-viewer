@@ -428,3 +428,13 @@ test('exclude: a long parallel operation is cut down to the longest kept sibling
   assert.match(await page.textContent('#details'), /вычтено 150ms · параллельно 50ms/);
   await page.close();
 });
+
+test('exclude: a parent marks where its children were cut out', async () => {
+  const page = await openExcl();
+  await excludeVia(page, 'a');               // a 0–300 and d 700–800 under r
+  assert.equal(await page.textContent('.row[data-id="r"] .xb'), '✂ 2');
+  assert.match(await page.getAttribute('.row[data-id="r"] .xb', 'title'), /k8s · scale up/);
+  assert.equal(await page.$$eval('.row[data-id="r"] .xghost', g => g.length), 2);
+  assert.equal(await page.$$eval('.row:not([data-id="r"]) .xb', b => b.length), 0);
+  await page.close();
+});
