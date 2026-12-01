@@ -1,0 +1,69 @@
+{
+ "traceId": "excl",
+ "spans": [
+  {
+   "spanId": "r",
+   "parentId": "",
+   "serviceName": "api",
+   "operationName": "GET /report",
+   "startTime": 1700000000000,
+   "durationMs": 1000
+  },
+  {
+   "spanId": "a",
+   "parentId": "r",
+   "serviceName": "k8s",
+   "operationName": "scale up",
+   "startTime": 1700000000000,
+   "durationMs": 300
+  },
+  {
+   "spanId": "a1",
+   "parentId": "a",
+   "serviceName": "k8s",
+   "operationName": "pull image",
+   "startTime": 1700000000050,
+   "durationMs": 200
+  },
+  {
+   "spanId": "b",
+   "parentId": "r",
+   "serviceName": "api",
+   "operationName": "handler",
+   "startTime": 1700000000300,
+   "durationMs": 400
+  },
+  {
+   "spanId": "b1",
+   "parentId": "b",
+   "serviceName": "db",
+   "operationName": "SELECT",
+   "startTime": 1700000000350,
+   "durationMs": 100
+  },
+  {
+   "spanId": "p",
+   "parentId": "r",
+   "serviceName": "cache",
+   "operationName": "prefetch",
+   "startTime": 1700000000400,
+   "durationMs": 200
+  },
+  {
+   "spanId": "d",
+   "parentId": "r",
+   "serviceName": "k8s",
+   "operationName": "scale up",
+   "startTime": 1700000000700,
+   "durationMs": 100
+  },
+  {
+   "spanId": "e",
+   "parentId": "r",
+   "serviceName": "api",
+   "operationName": "respond",
+   "startTime": 1700000000800,
+   "durationMs": 200
+  }
+ ]
+}

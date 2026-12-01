@@ -299,3 +299,83 @@ test('extension: on-page button sends the trace to the viewer, history reopens i
     assert.equal(await again.evaluate(() => window.__viewer.S.spans.length), total);
   } finally { await ctx.close(); }
 });
+
+// Excluding an operation (plan.md). Fixture, ms from the trace start, trace length 1000:
+//   r api GET /report 0–1000
+//   ├ a  k8s scale up 0–300 └ a1 k8s pull image 50–250
+//   ├ b  api handler 300–700 └ b1 db SELECT 350–450
+//   ├ p  cache prefetch 400–600   (runs in parallel with b)
+//   ├ d  k8s scale up 700–800      (second instance of the same key)
+//   └ e  api respond 800–1000
+async function openExcl(page) {
+  const fixture = JSON.parse(await readFile(join(ROOT, 'test/exclude-fixture.json'), 'utf8'));
+  if (!page) { page = await browser.newPage(); await page.goto(`${base}/trace_viewer.html?trace=none`); }
+  await page.evaluate(f => window.__viewer.loadTrace(f, 'excl.json'), fixture);
+  return page;
+}
+const exclState = page => page.evaluate(() => ({
+  hidden: [...window.__viewer.S.exclIds].sort(), sub: window.__viewer.S.exclSub, par: window.__viewer.S.exclPar,
+}));
+async function excludeVia(page, id) {
+  await page.click(`.row[data-id="${id}"]`);
+  await page.click('#detExclude');
+}
+
+test('exclude: hides every instance with its subtree and subtracts sequential time', async () => {
+  const page = await openExcl();
+  await excludeVia(page, 'a');
+  assert.deepEqual(await exclState(page), { hidden: ['a', 'a1', 'd'], sub: 400, par: 0 });
+  assert.deepEqual(await rowIds(page), ['r', 'b', 'b1', 'p', 'e']);
+  assert.match(await page.textContent('#stats'), /−400ms исключено/);
+  assert.match(await page.textContent('#btnExcl'), /Исключено: 1 \(−400ms\)/);
+  await page.close();
+});
+
+test('exclude: a parallel operation is hidden but not subtracted', async () => {
+  const page = await openExcl();
+  await excludeVia(page, 'p');
+  assert.deepEqual(await exclState(page), { hidden: ['p'], sub: 0, par: 200 });
+  assert.match(await page.textContent('#stats'), /200ms не вычтено: параллельные/);
+  await page.click('#btnExcl');
+  assert.match(await page.textContent('#details'), /параллельная — не вычтена/);
+  await page.close();
+});
+
+test('exclude: nested exclusions do not count time twice', async () => {
+  const page = await openExcl();
+  await excludeVia(page, 'a1');
+  assert.equal((await exclState(page)).sub, 200);
+  await excludeVia(page, 'a');
+  assert.deepEqual(await exclState(page), { hidden: ['a', 'a1', 'd'], sub: 400, par: 0 });
+  await page.close();
+});
+
+test('exclude: keys persist across traces and reloads, return brings spans back', async () => {
+  const page = await openExcl();
+  await excludeVia(page, 'a');
+  await openExcl(page);                      // a new trace: exclusions are applied again
+  assert.deepEqual((await exclState(page)).hidden, ['a', 'a1', 'd']);
+  await page.reload();
+  await openExcl(page);
+  assert.deepEqual((await exclState(page)).hidden, ['a', 'a1', 'd']);
+  await excludeVia(page, 'p');
+  await page.click('#btnExcl');
+  await page.click('#details tr:has-text("k8s · scale up") [data-unexcl]');
+  assert.deepEqual((await exclState(page)).hidden, ['p']);
+  await page.click('#exclAll');
+  assert.deepEqual(await exclState(page), { hidden: [], sub: 0, par: 0 });
+  assert.ok(await page.$eval('#btnExcl', b => b.classList.contains('hidden')));
+  await page.reload();
+  await openExcl(page);
+  assert.deepEqual((await exclState(page)).hidden, []);
+  await page.close();
+});
+
+test('exclude: export leaves excluded spans out', async () => {
+  const page = await openExcl();
+  await excludeVia(page, 'a');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btnExport')]);
+  const ids = JSON.parse(await readFile(await download.path(), 'utf8')).spans.map(s => s.spanId).sort();
+  assert.deepEqual(ids, ['b', 'b1', 'e', 'p', 'r']);
+  await page.close();
+});

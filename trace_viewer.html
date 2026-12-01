@@ -353,6 +353,7 @@
   <label class="chk"><input type="checkbox" id="errOnly"> Только ошибки</label>
   <label class="chk" title="Цепочка спанов, которая определяет итоговую длительность (в поддереве или по корням окна)"><input type="checkbox" id="critOn"> Критический путь</label>
   <button id="btnWhy" title="Топ по собственному времени и повторяющиеся операции (N+1) — по поддереву или окну">Почему медленно</button>
+  <button id="btnExcl" class="hidden" title="Исключённые операции: список, вычтенное время, вернуть"></button>
   <div class="grow"></div>
   <span class="seg">
     <button id="btnCollapseAll" title="Свернуть все узлы дерева">Свернуть всё</button>
@@ -537,6 +538,7 @@ const FE_TITLE = 'Frontend: браузерный SDK (telemetry.sdk.language=web
 const FE_ICON = `<svg class="fe" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-label="${FE_TITLE}"><title>${FE_TITLE}</title><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.5h13"/><circle cx="3.6" cy="4" r=".4" fill="currentColor"/><circle cx="5.2" cy="4" r=".4" fill="currentColor"/></svg>`;
 
 /* ============================== состояние ============================== */
+const EXCL_STORE = 'sfxTraceViewer.exclusions';   // объявлен до S: loadExcl() вызывается при его создании
 const S = {
   traceId: '', spans: [], byId: new Map(), children: new Map(), tagIdx: new Map(), sugBase: [], conds: [],
   t0: 0, t1: 1, winStart: 0, winEnd: 1,
@@ -546,6 +548,10 @@ const S = {
   focusId: null,                 // корень «проваливания»
   savedWin: null,                // окно до входа в фокус
   critOn: false,                 // подсветка критического пути
+  excl: loadExcl(),              // исключённые операции: ключи «сервис\0операция», живут в localStorage между трейсами
+  exclIds: new Set(),            // id исключённых спанов (все совпадения по ключу + поддеревья)
+  exclInfo: [],                  // по ключу: {key, svc, op, n, len, par}
+  exclSub: 0, exclPar: 0,        // вычтено из длины трейса / не вычтено (параллельные), мс
 };
 const $ = id => document.getElementById(id);
 const fmtDur = ms => ms <= 0 ? '0' :
@@ -581,6 +587,7 @@ function loadTrace(data, name){
   computeFeGaps();
   computeSelf();
   S.spans.sort((a,b) => a.start - b.start);
+  computeExcl();
   S.t0 = S.spans[0].start;
   S.t1 = S.spans[S.spans.length-1].end;
   for (const s of S.spans) if (s.end > S.t1) S.t1 = s.end;
@@ -603,7 +610,7 @@ function loadTrace(data, name){
                ...keys.map(([k,n]) => [k + '=', `тег · ${n}`]),
                ...freq('op').slice(0, 500).map(([v,n]) => [v, `операция · ${n}`])];
   S.conds = []; renderConds(); updateSuggest('');
-  renderChips();
+  renderChips(); renderExclBtn();
   ['winbar','toolbar','axis','hintbar','btnExport'].forEach(id => $(id).classList.remove('hidden'));
   ['minimapWrap','main'].forEach(id => $(id).classList.remove('empty'));
   $('dropHint').style.display = 'none';
@@ -621,14 +628,17 @@ function updateStats(){
   const w = S.winEnd - S.winStart;
   const all = windowSpans(false), shown = windowSpans(true);
   const errs = all.filter(s => s.err).length;
-  const filtered = S.q || S.minDur || S.errOnly || S.off.size;
+  const filtered = S.q || S.minDur || S.errOnly || S.off.size || S.exclIds.size;
+  const len = S.t1 - S.t0;
+  const exclNote = (S.exclSub ? ` · −${fmtDur(S.exclSub)} исключено` : '')
+                 + (S.exclPar ? ` · ${fmtDur(S.exclPar)} не вычтено: параллельные` : '');
   const r = (cls, val, lbl) => `<div class="r ${cls}"><b>${val}</b><span>${lbl}</span></div>`;
   $('stats').innerHTML =
     r('lens', fmtDur(w), 'окно') +
     r('', shown.length, filtered ? `спанов после фильтров из ${all.length}` : 'спанов в окне') +
     r(errs ? 'err' : 'muted', errs, 'ошибок в окне') +
     r('', S.spans.length, 'спанов в трейсе') +
-    r('', fmtDurBig(S.t1-S.t0), 'длина трейса') +
+    r('', fmtDurBig(len - S.exclSub), 'длина трейса' + exclNote) +
     r('', new Set(S.spans.map(s=>s.svc)).size, 'сервисов');
 }
 async function fetchJson(url){
@@ -682,8 +692,88 @@ function syncWinInputs(){
   $('winClock').title = 'Границы окна, местное время браузера';
 }
 
+/* ============================== исключённые операции ============================== */
+// Ключ «сервис\0операция» скрывает все совпавшие спаны с поддеревьями. Время поддеревьев вычитается из длины
+// трейса, только если ни один экземпляр не пересекается с оставленными спанами (кроме своих предков).
+const exclKey = s => s.svc + '\u0000' + s.op;
+function loadExcl(){
+  try { return JSON.parse(localStorage.getItem(EXCL_STORE)) || []; } catch { return []; }
+}
+function saveExcl(){
+  try { localStorage.setItem(EXCL_STORE, JSON.stringify(S.excl)); } catch {}
+}
+function subtreeOf(root){
+  const out = [], st = [root];
+  while (st.length) { const x = st.pop(); out.push(x); st.push(...(S.children.get(x.id) || [])); }
+  return out;
+}
+function computeExcl(){
+  const keys = new Set(S.excl);
+  const inst = new Map([...keys].map(k => [k, []]));        // ключ -> поддеревья совпавших спанов
+  for (const s of S.spans) inst.get(exclKey(s))?.push(subtreeOf(s));
+  S.exclIds = new Set();
+  for (const trees of inst.values()) for (const t of trees) for (const x of t) S.exclIds.add(x.id);
+  const kept = S.spans.filter(s => !S.exclIds.has(s.id));
+  const seq = [], par = [];
+  S.exclInfo = [...inst].map(([key, trees]) => {
+    const iv = trees.flatMap(t => t.map(x => [x.start, x.end]));
+    // ponytail: O(экземпляров × спанов); при сотнях экземпляров на 100k спанов — сортировка + бинпоиск
+    const isPar = trees.some(t => {
+      const anc = new Set();
+      for (let p = S.byId.get(t[0].parent); p; p = S.byId.get(p.parent)) anc.add(p.id);
+      const a = Math.min(...t.map(x => x.start)), b = Math.max(...t.map(x => x.end));
+      return kept.some(k => !anc.has(k.id) && k.start < b && k.end > a
+        && t.some(x => k.start < x.end && k.end > x.start));
+    });
+    (isPar ? par : seq).push(...iv);
+    const [svc, op] = key.split('\u0000');
+    return { key, svc, op, n: trees.length, len: unionLen(iv.slice()), par: isPar };
+  });
+  S.exclSub = unionLen(seq);
+  S.exclPar = unionLen(par);
+}
+function setExcl(keys){
+  S.excl = [...new Set(keys)];
+  saveExcl();
+  computeExcl();
+  renderExclBtn(); renderAll(); updateStats();
+}
+function renderExclBtn(){
+  const b = $('btnExcl');
+  b.classList.toggle('hidden', !S.excl.length);
+  b.textContent = `Исключено: ${S.excl.length}` + (S.exclSub ? ` (−${fmtDur(S.exclSub)})` : '');
+}
+function renderExclList(){
+  const d = $('details');
+  S.selId = null;
+  d.innerHTML = `
+    <div class="dhead">
+      <div class="dtop"><span class="svcname">Исключённые операции · ${S.exclIds.size} спанов скрыто</span>
+        <button class="ghost" id="detClose" title="Закрыть (Esc)" aria-label="Закрыть">✕</button></div>
+      <h3>Исключено из трейса</h3>
+      <p class="gapnote">Вычтено из длины трейса: <b>${fmtDur(S.exclSub)}</b>${S.exclPar ? `, не вычтено ${fmtDur(S.exclPar)}: параллельные операции пока вычитать не умеем` : ''}.
+        Исключения запоминаются в браузере и применяются к следующим трейсам.</p>
+      <button id="exclAll">Вернуть всё</button>
+    </div>
+    <div class="dbody an">
+      <table>${S.exclInfo.map((e, i) => `<tr><td>${esc(e.svc)} · ${esc(e.op)}<br>
+          <small style="color:var(--dim)">${!e.n ? 'в этом трейсе нет' : `${e.n}× · ` + (e.par
+            ? '<span class="n1" title="Пересекается по времени с оставленными спанами">параллельная — не вычтена</span>'
+            : 'вычтено ' + fmtDur(e.len))}</small></td>
+        <td class="n"><button class="ghost" data-unexcl="${i}">вернуть</button></td></tr>`).join('')}</table>
+    </div>`;
+  d.classList.add('open');
+  $('detClose').onclick = () => d.classList.remove('open');
+  $('exclAll').onclick = () => { setExcl([]); d.classList.remove('open'); };
+  d.querySelectorAll('[data-unexcl]').forEach(b => b.onclick = () => {
+    setExcl(S.excl.filter(k => k !== S.exclInfo[+b.dataset.unexcl].key));
+    if (S.excl.length) renderExclList(); else d.classList.remove('open');
+  });
+}
+
 /* ============================== фильтры ============================== */
 function passesFilters(s){
+  if (S.exclIds.has(s.id)) return false;
   if (S.off.has(s.svc)) return false;
   if (S.minDur > 0 && s.dur < S.minDur) return false;
   if (S.errOnly && !s.err) return false;
@@ -1071,6 +1161,7 @@ function showDetails(id){
         ? `<p class="gapnote">Бэкенда под этим запросом в трейсе нет: traceparent не дошёл (CORS, прокси, сторонний домен) — разницу FE/backend посчитать нельзя.</p>`
         : `<p class="gapnote ${s.gap.lvl}">FE ${fmtDur(s.dur)} = сеть/браузер <b>${fmtDur(s.gap.gap)}</b> (${Math.round(s.dur ? s.gap.gap/s.dur*100 : 0)}%) + backend ${fmtDur(s.gap.cover)}</p>`}
       <button id="detFocus" ${nKids ? '' : 'disabled'} title="Показать только поддерево этого спана; окно станет равным его длительности">Открыть поддерево</button>
+      <button id="detExclude" title="${S.excl.includes(exclKey(s)) ? 'Вернуть все спаны' : 'Скрыть все спаны'} «${esc(s.svc)} · ${esc(s.op)}» с поддеревьями — в этом и следующих трейсах; последовательное время вычитается из длины трейса">${S.excl.includes(exclKey(s)) ? 'Вернуть операцию' : 'Исключить поддерево'}</button>
       <button id="detLink" class="ghost" title="Скопировать ссылку: откроет трейс сразу на этом спане">Ссылка на спан</button>
     </div>
     <div class="dbody">
@@ -1092,6 +1183,11 @@ function showDetails(id){
   d.classList.add('open');
   $('detClose').onclick = () => { d.classList.remove('open'); S.selId = null; renderRows(); };
   $('detFocus').onclick = () => focusSpan(id);
+  $('detExclude').onclick = () => {
+    const k = exclKey(s);
+    d.classList.remove('open'); S.selId = null;
+    setExcl(S.excl.includes(k) ? S.excl.filter(x => x !== k) : [...S.excl, k]);
+  };
   $('detLink').onclick = e => {
     const url = location.href.split('#')[0] + '#span=' + encodeURIComponent(id);
     history.replaceState(null, '', url);
@@ -1165,6 +1261,7 @@ function renderAnalysis(){
   renderRows();
 }
 $('btnWhy').addEventListener('click', renderAnalysis);
+$('btnExcl').addEventListener('click', renderExclList);
 $('critOn').addEventListener('change', e => { S.critOn = e.target.checked; renderRows(); });
 
 /* ============================== чипы сервисов ============================== */
