@@ -53,6 +53,9 @@
 - Content script на `artycorp.github.io/sfx-trace-viewer/*`: ждёт `sfx-viewer-ready`, достаёт трейс из
   хранилища, `window.postMessage` в страницу. Вьюер не меняется — тот же протокол.
 - Список доменов SignalFx (`host_permissions`) — из этапа 1.
+  **Решение (2026-12-01):** домен не зашит. Пользователь вводит адрес SignalFx и вьюера в настройках расширения,
+  права берутся через `optional_host_permissions` + `chrome.permissions.request`, content scripts регистрируются
+  `chrome.scripting.registerContentScripts`. Этап 1 проверен пользователем на рабочем SignalFx.
 
 ## Открыто (решится на этапе 1)
 

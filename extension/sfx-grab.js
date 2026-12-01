@@ -1,5 +1,6 @@
 // Sends the SignalFx trace open in this tab to SFX Trace Viewer. Paste into DevTools console on …/#/apm/traces/<traceId>.
-// Optional settings, set before running: window.SFX_GRAB = { apiBase, viewerUrl, headers, readyTimeoutMs }.
+// Optional settings, set before running: window.SFX_GRAB = { apiBase, viewerUrl, headers, readyTimeoutMs, download }.
+// The extension sets SFX_GRAB.deliver(data, name): then no window is opened and the trace goes to deliver.
 (async () => {
   const cfg = {
     apiBase: location.origin,
@@ -12,7 +13,7 @@
   if (!traceId) return fail('open a trace page first: …/#/apm/traces/<traceId>');
 
   // open before the first await: the browser allows popups only for a few seconds after the user gesture
-  const win = window.open(cfg.viewerUrl + '?from=sfx');
+  const win = cfg.deliver ? null : window.open(cfg.viewerUrl + '?from=sfx');
   let ready = false, onReady = () => {};
   window.addEventListener('message', function listen(e) {
     if (e.source !== win || e.data?.type !== 'sfx-viewer-ready') return;
@@ -54,11 +55,14 @@
   }
 
   const data = { traceId, spans }, name = `trace-${traceId}.json`;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  if (cfg.download !== false) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  if (cfg.deliver) return cfg.deliver(data, name);
 
   const saved = `The trace is saved to Downloads as ${name}: drop it onto ${cfg.viewerUrl}`;
   if (!win) return fail(`the browser blocked the viewer window. ${saved}`);

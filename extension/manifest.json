@@ -1,9 +1,11 @@
 {
   "manifest_version": 3,
   "name": "SFX → Trace Viewer",
-  "version": "0.1.0",
-  "description": "Exports the open SignalFx APM trace and opens it in SFX Trace Viewer.",
-  "permissions": ["activeTab", "scripting"],
-  "action": { "default_title": "Open trace in the viewer" },
+  "version": "0.2.0",
+  "description": "Adds an 'Open in viewer' button to SignalFx APM trace pages and opens the trace in SFX Trace Viewer.",
+  "permissions": ["storage", "unlimitedStorage", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "action": { "default_title": "SFX → Trace Viewer", "default_popup": "popup.html" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
   "background": { "service_worker": "background.js" }
 }

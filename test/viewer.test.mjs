@@ -3,7 +3,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdtemp, cp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { chromium } from 'playwright';
 
@@ -244,4 +245,57 @@ test('?from=sfx: accepts a trace only once', async () => {
   await page.waitForTimeout(400);
   assert.equal(await page.evaluate(() => window.__viewer.S.traceId), 'first');
   await page.close();
+});
+
+// Extension (stage 2): a copy of extension/ with the test origin pre-granted, so that
+// chrome.permissions.request in the options page resolves without a prompt.
+async function launchExtension() {
+  const dir = await mkdtemp(join(tmpdir(), 'sfx-ext-'));
+  await cp(join(ROOT, 'extension'), dir, { recursive: true });
+  const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
+  manifest.host_permissions = ['http://127.0.0.1/*'];
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest));
+  const ctx = await chromium.launchPersistentContext('', {
+    channel: 'chromium', headless: true, args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`],
+  });
+  let [sw] = ctx.serviceWorkers();
+  sw ??= await ctx.waitForEvent('serviceworker');
+  return { ctx, ext: `chrome-extension://${new URL(sw.url()).host}` };
+}
+
+test('extension: on-page button sends the trace to the viewer, history reopens it', async () => {
+  const total = (await traceJson()).spans.length;
+  const { ctx, ext } = await launchExtension();
+  try {
+    const options = await ctx.newPage();
+    await options.goto(`${ext}/options.html`);
+    await options.fill('#sfx', base);
+    await options.fill('#viewer', `${base}/trace_viewer.html`);
+    await options.click('#save');
+    await options.waitForFunction(() => /Сохранено/.test(document.querySelector('#status').textContent));
+
+    const sfx = await ctx.newPage();
+    const dialogs = [];
+    sfx.on('dialog', d => { dialogs.push(d.message()); d.accept(); });
+    await sfx.goto(`${base}/test/fake-sfx.html#/apm/whatever`);
+    await sfx.evaluate(t => localStorage.setItem('X-SF-TOKEN', t), SF_TOKEN);
+    await sfx.waitForTimeout(300);
+    assert.equal(await sfx.$('#sfx-viewer-open'), null, 'no button outside a trace page');
+    await sfx.evaluate(() => { location.hash = '#/apm/traces/abc'; });
+    const [viewer, download] = await Promise.all([
+      ctx.waitForEvent('page'), sfx.waitForEvent('download'), sfx.click('#sfx-viewer-open'),
+    ]);
+    assert.equal(download.suggestedFilename(), 'trace-abc.json');
+    await viewer.waitForFunction(() => window.__viewer?.S.spans.length > 0);
+    assert.equal(await viewer.evaluate(() => window.__viewer.S.spans.length), total);
+    assert.equal(await viewer.evaluate(() => window.__viewer.S.traceId), 'abc');
+    assert.deepEqual(dialogs, []);
+
+    const popup = await ctx.newPage();
+    await popup.goto(`${ext}/popup.html`);
+    await popup.waitForSelector('[data-trace="abc"]');
+    const [again] = await Promise.all([ctx.waitForEvent('page'), popup.click('[data-trace="abc"]')]);
+    await again.waitForFunction(() => window.__viewer?.S.spans.length > 0);
+    assert.equal(await again.evaluate(() => window.__viewer.S.spans.length), total);
+  } finally { await ctx.close(); }
 });
