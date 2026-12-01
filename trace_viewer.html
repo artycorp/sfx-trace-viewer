@@ -720,19 +720,26 @@ function computeExcl(){
   S.exclInfo = [...inst].map(([key, trees]) => {
     const iv = trees.flatMap(t => t.map(x => [x.start, x.end]));
     // ponytail: O(экземпляров × спанов); при сотнях экземпляров на 100k спанов — сортировка + бинпоиск
-    const isPar = trees.some(t => {
-      const anc = new Set();
-      for (let p = S.byId.get(t[0].parent); p; p = S.byId.get(p.parent)) anc.add(p.id);
+    let isPar = false;
+    for (const t of trees) {
+      const anc = [];
+      for (let p = S.byId.get(t[0].parent); p; p = S.byId.get(p.parent)) anc.push(p);
+      const ancIds = new Set(anc.map(p => p.id));
       const a = Math.min(...t.map(x => x.start)), b = Math.max(...t.map(x => x.end));
-      return kept.some(k => !anc.has(k.id) && k.start < b && k.end > a
+      const over = kept.filter(k => !ancIds.has(k.id) && k.start < b && k.end > a
         && t.some(x => k.start < x.end && k.end > x.start));
-    });
-    (isPar ? par : seq).push(...iv);
-    if (!isPar) for (const t of trees)
-      for (let p = S.byId.get(t[0].parent); p; p = S.byId.get(p.parent)) {
+      if (over.length) isPar = true;
+      // предкам вычитаем поддерево, пока внутри предка нет параллельной ему оставленной работы:
+      // первый предок, содержащий пересекающийся спан, и все выше него — не вычитают
+      const overAnc = new Set();
+      for (const o of over) for (let p = o; p && !overAnc.has(p.id); p = S.byId.get(p.parent)) overAnc.add(p.id);
+      for (const p of anc) {
+        if (overAnc.has(p.id)) break;
         if (!cutIv.has(p.id)) cutIv.set(p.id, []);
         cutIv.get(p.id).push(...t.map(x => [x.start, x.end]));
       }
+    }
+    (isPar ? par : seq).push(...iv);
     const [svc, op] = key.split('\u0000');
     return { key, svc, op, n: trees.length, len: unionLen(iv.slice()), par: isPar };
   });

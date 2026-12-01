@@ -391,3 +391,21 @@ test('exclude: ancestors show their duration without the excluded subtrees', asy
   assert.equal(await page.textContent('.row[data-id="r"] .d'), '600ms');
   await page.close();
 });
+
+test('exclude: a parent loses its child even when another instance of the key runs in parallel', async () => {
+  const page = await openExcl();
+  // a second "cache prefetch" under e (800–1000) that runs alone: e must drop to 100ms,
+  // though the key as a whole is parallel (the instance under r overlaps b)
+  await page.evaluate(() => {
+    const raw = window.__viewer.S.spans.map(s => s.raw);
+    const T = raw.find(s => s.spanId === 'r').startTime;
+    raw.push({ spanId: 'p2', parentId: 'e', serviceName: 'cache', operationName: 'prefetch', startTime: T + 850, durationMs: 100 });
+    window.__viewer.loadTrace({ traceId: 'excl', spans: raw }, 'excl.json');
+  });
+  await excludeVia(page, 'p2');
+  assert.equal((await exclState(page)).sub, 0);                       // trace length: key is parallel
+  assert.equal(await page.textContent('.row[data-id="e"] .d'), '100ms');
+  assert.equal(await page.textContent('.row[data-id="b"] .d'), '400ms'); // p is not b's child
+  assert.equal(await page.textContent('.row[data-id="r"] .d'), '900ms'); // p overlaps b inside r, p2 does not
+  await page.close();
+});
