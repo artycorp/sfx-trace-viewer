@@ -379,3 +379,15 @@ test('exclude: export leaves excluded spans out', async () => {
   assert.deepEqual(ids, ['b', 'b1', 'e', 'p', 'r']);
   await page.close();
 });
+
+test('exclude: ancestors show their duration without the excluded subtrees', async () => {
+  const page = await openExcl();
+  await excludeVia(page, 'a');               // a (300) and d (100) under r (1000)
+  assert.equal(await page.textContent('.row[data-id="r"] .d'), '600ms');
+  assert.match(await page.getAttribute('.row[data-id="r"] .d', 'title'), /из 1s, исключено 400ms/);
+  await page.click('.row[data-id="r"]');
+  assert.match(await page.textContent('#details .facts'), /600ms/);
+  await excludeVia(page, 'p');               // parallel: not subtracted from ancestors either
+  assert.equal(await page.textContent('.row[data-id="r"] .d'), '600ms');
+  await page.close();
+});

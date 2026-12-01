@@ -202,6 +202,7 @@
   .row .t, .row .d { text-align: right; padding-right: 12px; font-size: 11.5px; }
   .row .t { color: var(--faint); }
   .row .d { color: var(--text); }
+  .row .d.net { color: var(--lens); }   /* длительность без исключённых поддеревьев */
   .row .barcell { position: relative; height: 100%; background: var(--grid, none); }
   .row .bar {
     position: absolute; top: 6px; bottom: 6px; border-radius: 2px; min-width: 2px;
@@ -552,6 +553,7 @@ const S = {
   exclIds: new Set(),            // id исключённых спанов (все совпадения по ключу + поддеревья)
   exclInfo: [],                  // по ключу: {key, svc, op, n, len, par}
   exclSub: 0, exclPar: 0,        // вычтено из длины трейса / не вычтено (параллельные), мс
+  exclCut: new Map(),            // id предка -> сколько мс его длительности приходится на вычтенные поддеревья
 };
 const $ = id => document.getElementById(id);
 const fmtDur = ms => ms <= 0 ? '0' :
@@ -714,7 +716,7 @@ function computeExcl(){
   S.exclIds = new Set();
   for (const trees of inst.values()) for (const t of trees) for (const x of t) S.exclIds.add(x.id);
   const kept = S.spans.filter(s => !S.exclIds.has(s.id));
-  const seq = [], par = [];
+  const seq = [], par = [], cutIv = new Map();
   S.exclInfo = [...inst].map(([key, trees]) => {
     const iv = trees.flatMap(t => t.map(x => [x.start, x.end]));
     // ponytail: O(экземпляров × спанов); при сотнях экземпляров на 100k спанов — сортировка + бинпоиск
@@ -726,12 +728,26 @@ function computeExcl(){
         && t.some(x => k.start < x.end && k.end > x.start));
     });
     (isPar ? par : seq).push(...iv);
+    if (!isPar) for (const t of trees)
+      for (let p = S.byId.get(t[0].parent); p; p = S.byId.get(p.parent)) {
+        if (!cutIv.has(p.id)) cutIv.set(p.id, []);
+        cutIv.get(p.id).push(...t.map(x => [x.start, x.end]));
+      }
     const [svc, op] = key.split('\u0000');
     return { key, svc, op, n: trees.length, len: unionLen(iv.slice()), par: isPar };
   });
+  S.exclCut = new Map();
+  for (const [id, iv] of cutIv) {
+    const p = S.byId.get(id);
+    const cut = unionLen(iv.map(([a, b]) => [Math.max(a, p.start), Math.min(b, p.end)]).filter(([a, b]) => b > a));
+    if (cut > 0 && !S.exclIds.has(id)) S.exclCut.set(id, cut);
+  }
   S.exclSub = unionLen(seq);
   S.exclPar = unionLen(par);
 }
+// длительность без вычтенных исключённых поддеревьев + подсказка, если что-то вычтено
+const durNet = s => s.dur - (S.exclCut.get(s.id) || 0);
+const durNote = s => S.exclCut.has(s.id) ? `из ${fmtDur(s.dur)}, исключено ${fmtDur(S.exclCut.get(s.id))}` : '';
 function setExcl(keys){
   S.excl = [...new Set(keys)];
   saveExcl();
@@ -1100,7 +1116,7 @@ function renderRows(){
         <i class="dot" style="background:${c}"></i>${s.fe ? FE_ICON : ''}<span>${esc(s.svc)}</span></div>
       <div class="op" title="${esc(s.op)}">${esc(s.op)}</div>
       <div class="t mono">${fmtClock(s.start)}</div>
-      <div class="d mono" title="собственное время ${fmtDur(s.self)}">${fmtDur(s.dur)}</div>
+      <div class="d mono${S.exclCut.has(s.id) ? ' net' : ''}" title="${durNote(s) ? durNote(s) + '; ' : ''}собственное время ${fmtDur(s.self)}">${fmtDur(durNet(s))}</div>
       <div class="barcell"><div class="bar${zero?' zero':''}${clipped?' clipped':''}${s.err?' errbar':''}${g}"${gapTitle}
         style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%;--svc-color:${c}${s.gap?.bg ? ';--cover:' + s.gap.bg : ''}"></div></div>
     </div>`;
@@ -1152,7 +1168,7 @@ function showDetails(id){
       </div>
       <h3 class="${s.err?'err':''}">${esc(s.op)}</h3>
       <div class="facts">
-        <div><b class="mono">${fmtDur(s.dur)}</b><span>длительность</span></div>
+        <div><b class="mono">${fmtDur(durNet(s))}</b><span>длительность${durNote(s) ? ' ' + durNote(s) : ''}</span></div>
         <div><b class="mono">+${fmtDur(s.start - S.t0)}</b><span>от начала трейса</span></div>
         <div><b class="mono">${fmtDur(s.self)}</b><span>собственное (${Math.round(s.dur ? s.self/s.dur*100 : 0)}%)</span></div>
         <div><b>${nKids}</b><span>дочерних</span></div>
