@@ -403,9 +403,28 @@ test('exclude: a parent loses its child even when another instance of the key ru
     window.__viewer.loadTrace({ traceId: 'excl', spans: raw }, 'excl.json');
   });
   await excludeVia(page, 'p2');
-  assert.equal((await exclState(page)).sub, 0);                       // trace length: key is parallel
+  assert.deepEqual(await exclState(page), { hidden: ['p', 'p2'], sub: 100, par: 200 }); // p2 runs alone, p under b
   assert.equal(await page.textContent('.row[data-id="e"] .d'), '100ms');
   assert.equal(await page.textContent('.row[data-id="b"] .d'), '400ms'); // p is not b's child
   assert.equal(await page.textContent('.row[data-id="r"] .d'), '900ms'); // p overlaps b inside r, p2 does not
+  await page.close();
+});
+
+test('exclude: a long parallel operation is cut down to the longest kept sibling', async () => {
+  const page = await openExcl();
+  // under e (800–1000): slow 800–1000 is excluded, fast 800–850 stays
+  await page.evaluate(() => {
+    const raw = window.__viewer.S.spans.map(s => s.raw);
+    const T = raw.find(s => s.spanId === 'r').startTime;
+    raw.push({ spanId: 'slow', parentId: 'e', serviceName: 'pdf', operationName: 'render', startTime: T + 800, durationMs: 200 },
+             { spanId: 'fast', parentId: 'e', serviceName: 'pdf', operationName: 'meta', startTime: T + 800, durationMs: 50 });
+    window.__viewer.loadTrace({ traceId: 'excl', spans: raw }, 'excl.json');
+  });
+  await excludeVia(page, 'slow');
+  assert.deepEqual(await exclState(page), { hidden: ['slow'], sub: 150, par: 50 });
+  assert.equal(await page.textContent('.row[data-id="e"] .d'), '50ms');
+  assert.equal(await page.textContent('.row[data-id="r"] .d'), '850ms');
+  await page.click('#btnExcl');
+  assert.match(await page.textContent('#details'), /вычтено 150ms · параллельно 50ms/);
   await page.close();
 });
